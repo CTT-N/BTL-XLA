@@ -1,68 +1,158 @@
-# Hệ thống phân loại chất lượng trái cây (Xử lý ảnh cổ điển, không Deep Learning)
+# Hệ thống phân loại chất lượng trái cây
+(Classical Computer Vision - không sử dụng Deep Learning)
 
-Mọi lệnh chạy **ở thư mục gốc dự án** (nơi có `config.py`).
+Mọi lệnh chạy ở thư mục gốc dự án (nơi có `config.py`).
 
-## Cài đặt
-```
+## 1. Cài đặt
+
+```powershell
 python -m venv .venv
-.venv\Scripts\activate            # Windows   (macOS/Linux: source .venv/bin/activate)
+.venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-## Trạng thái
-| Phần | Người | Trạng thái |
-|---|---|---|
-| `common/`, `config.py` | cả nhóm | ✅ |
-| `m1_segmentation/` (chuẩn hoá dataset, tiền xử lý, tách nền) | TV1 | ✅ |
-| `m2_features/` (màu sắc, khuyết tật, hình dạng) | TV2 | ✅ |
-| `m3_classify_viz/` (phân loại, hiệu chỉnh ngưỡng, đánh giá ảnh) | TV3 | ✅ |
+## 2. Chuẩn bị dữ liệu thật
 
-## Test tự động (không cần dataset thật)
+Dữ liệu ảnh nguồn đặt trong:
+
+```text
+data/raw/Apple/Fresh/
+data/raw/Apple/Rotten/
+data/raw/Orange/Fresh/
+data/raw/Orange/Rotten/
 ```
+
+Tạo tập `calib`, `test` và manifest:
+
+```powershell
+python -m m1_segmentation.curate_dataset
+```
+
+Sau khi chạy, cấu trúc dữ liệu dự kiến:
+
+```text
+data/
+├── raw/
+├── calib/
+│   ├── apple/
+│   │   ├── healthy/
+│   │   └── rotten/
+│   └── orange/
+│       ├── healthy/
+│       └── rotten/
+├── test/
+│   ├── apple/
+│   │   ├── healthy/
+│   │   └── rotten/
+│   └── orange/
+│       ├── healthy/
+│       └── rotten/
+└── manifest.csv
+```
+
+`manifest.csv` chứa các trường `path`, `fruit`, `label`, `split`, `original`.
+Các bài test đọc đường dẫn từ manifest; không tự sinh ảnh trái cây.
+
+## 3. Kiểm thử từng module bằng ảnh thật
+
+### M1 - Phân đoạn
+
+```powershell
 python -m m1_segmentation.test_m1
-python -m m2_features.test_m2
-python -m m3_classify_viz.test_m3      # test tích hợp M1 -> M2 -> M3 trên ảnh giả lập
+python -m m1_segmentation.test_m1 --fruit apple --split calib --n 12
+python -m m1_segmentation.test_m1 --fruit orange --split test --label rotten --n 12
 ```
 
-## Quy trình chạy trên dữ liệu thật (theo thứ tự)
-Dữ liệu đặt ở `data/raw/Apple/{Fresh,Rotten}` và `data/raw/Orange/{Fresh,Rotten}`.
+Có thể chỉ định một thư mục ảnh:
 
-| Bước | Lệnh | Ghi chú |
-|---|---|---|
-| 1 | `python -m m1_segmentation.curate_dataset` | Chọn 20 ảnh calib + 30 ảnh test mỗi (quả, nhãn), letterbox 320x320 -> `data/calib`, `data/test`, `data/manifest.csv` |
-| 2 | `python -m m1_segmentation.test_m1 --folder data/calib/apple/rotten --n 12` | Kiểm tra mắt thường mặt nạ tách nền (TV1) |
-| 3 | `python -m m2_features.test_m2 --image data/calib/apple/rotten/apple_rotten_calib_002.png --fruit apple` (tên file đúng dạng `<quả>_<nhãn>_calib_<số>.png`, xem trong `data/calib/`) | Kiểm tra phát hiện khuyết tật trên ảnh thật (TV2) |
-| 4 | `python -m m3_classify_viz.calibrate --fruit apple` | Hiệu chỉnh ngưỡng bằng ảnh calib -> `outputs/thresholds_apple.json` |
-| 5 | `python -m m3_classify_viz.calibrate --fruit apple --split test` | Đánh giá trên tập test, liệt kê ảnh phân loại sai |
-| 6 | Lặp bước 4-5 với `--fruit orange` | |
+```powershell
+python -m m1_segmentation.test_m1 --folder data/calib/apple/healthy --n 12
+```
 
-## Trang web minh hoạ pipeline
-```bash
+M1 báo số vùng phát hiện, tỷ lệ diện tích mask và lưu ảnh minh họa vào `outputs/figures/`.
+Manifest hiện chỉ có nhãn chất lượng, không có ground-truth mask; do đó không thể tính IoU định lượng nếu chưa gán mask chuẩn.
+
+### M2 - Trích xuất đặc trưng
+
+```powershell
+python -m m2_features.test_m2
+python -m m2_features.test_m2 --fruit apple --split calib --n 10
+python -m m2_features.test_m2 --fruit orange --split test --label rotten
+```
+
+Hoặc chạy một ảnh cụ thể:
+
+```powershell
+python -m m2_features.test_m2 --image data/calib/apple/healthy/ten_anh.png --fruit apple
+```
+
+M2 dùng `detect_fruits()` của M1 để lấy `FruitObject`, sau đó mới gọi `extract_all_features()`.
+Không sử dụng mask Otsu-S tạm trong bài test M2.
+
+### M3 - Phân loại và tích hợp
+
+```powershell
+python -m m3_classify_viz.test_m3
+python -m m3_classify_viz.test_m3 --fruit orange
+python -m m3_classify_viz.test_m3 --fruit apple --n-per-label 10
+python -m m3_classify_viz.test_m3 --skip-video
+```
+
+M3 gồm:
+- Kiểm tra luật phân loại và majority vote bằng các giá trị đầu vào xác định.
+- Kiểm tra ảnh tĩnh thật trên tập `calib`.
+- Chọn ảnh thật thuộc tập `test` từ manifest.
+- Gọi `make_conveyor_video()` để ghép ảnh thật thành video băng chuyền.
+- Chạy pipeline video M1 -> tracker -> M2 -> classifier -> majority vote.
+- Ghép kết quả với ground truth theo vị trí và tính Accuracy, Precision, Recall, F1.
+
+Video, CSV ground truth, CSV dự đoán và confusion matrix được lưu trong `outputs/videos/` và `outputs/figures/`.
+
+**Không đặt điều kiện cứng Accuracy >= 90% trong bài test tích hợp.** Accuracy là kết quả đánh giá thuật toán trên dữ liệu thực. Nếu thấp, cần phân tích các ảnh phân loại sai và nguyên nhân ở M1/M2/M3, không nên sửa test để che lỗi.
+
+## 4. Hiệu chỉnh và đánh giá
+
+Chỉ dùng `calib` để hiệu chỉnh ngưỡng:
+
+```powershell
+python -m m3_classify_viz.calibrate --fruit apple
+python -m m3_classify_viz.calibrate --fruit orange
+```
+
+Đánh giá trên tập test:
+
+```powershell
+python -m m3_classify_viz.calibrate --fruit apple --split test
+python -m m3_classify_viz.calibrate --fruit orange --split test
+```
+
+Không dùng tập `test` để chọn lại ngưỡng. Việc đó gây rò rỉ dữ liệu đánh giá và làm kết quả báo cáo lạc quan hơn thực tế.
+
+## 5. Kiểm thử video băng chuyền độc lập
+
+Tạo video từ ảnh thật trong manifest:
+
+```powershell
+python -m m3_classify_viz.make_video --fruit apple --split test --n 5
+python -m m3_classify_viz.make_video --fruit orange --split test --n 5
+```
+
+Mặc định mỗi lệnh lấy tối đa 5 ảnh `healthy` và 5 ảnh `rotten`.
+Video và file ground truth được lưu trong `data/videos/`.
+
+## 6. Trang web minh họa pipeline
+
+```powershell
 python web/app.py
 ```
-Mở `http://127.0.0.1:5000`. Trang chủ có nút **Thử dataset** để chạy các ảnh trong `data/test`, chọn loại táo/cam, thanh 5 bước để chuyển M1 → M2 → M3 và ô tải ảnh riêng. Giao diện so sánh Before/After cho từng phép xử lý; `web/uploads/` là thư mục phiên làm việc cho ảnh tải lên.
 
-Nguyên tắc: **chỉ chỉnh ngưỡng bằng tập calib**; tập test chỉ để báo cáo (tránh Overfitting, Ch.8).
+Mở `http://127.0.0.1:5000`.
 
-## Quy ước chung
-- Chỉ sửa trong thư mục module của mình; `common/` chỉ sửa khi cả nhóm đồng ý.
-- Mọi ngưỡng/tham số nằm ở `config.py`; ngưỡng phân loại được `calibrate.py` ghi đè qua `outputs/thresholds_<fruit>.json`.
-- Nhãn ASCII (`LOAI 1/2/3`) vì `cv2.putText` không vẽ được chữ có dấu.
-- Đánh giá: Loại 1, 2 = ĐẠT; Loại 3 = KHÔNG ĐẠT; so với nhãn dataset (Fresh -> đạt, Rotten -> không đạt). Bỏ `Formalin-mixed`.
+## 7. Quy ước và giới hạn đánh giá
 
-## Chỉnh khi gặp lỗi (config.py)
-| Hiện tượng | Chỉnh |
-|---|---|
-| Tách nền sai/thiếu quả | `SEGMENT.min_dist/max_dist`, thử `SEGMENT.method = "otsu_s"` hoặc `"kmeans"`; nền bị tối dần ra góc (vignette) đã được xử lý bởi `bg_model="surface"` (mặc định) |
-| Quả lành báo có vết (rìa/bóng đổ) | `DEFECT.d0_min`, `DEFECT.erode_ratio` ↑ |
-| Bỏ sót vết thâm mờ | `DEFECT.d0_min` ↓ |
-| Đếm quá nhiều vết nhỏ | `DEFECT.min_spot_area_ratio`, `DEFECT.open_k` ↑ |
-| Điểm chói bị tính là lỗi | `DEFECT.highlight_s_max/v_min` |
-| Dải màu "đạt" sai | `FRUIT_CFG[...]['ripe_hue_ranges']` |
-
-## Hạn chế cần ghi vào báo cáo (Failure Cases)
-- Vết hỏng cùng màu vỏ hoặc rất mờ sẽ bị bỏ sót; vết rất nhỏ khó phân biệt với nhiễu ảnh.
-- Vùng hỏng > ~50% quả và cùng dải màu "đạt" có thể làm chọn nhầm màu lành.
-- Nấm mốc trắng nhạt có thể bị loại cùng điểm chói phản quang.
-- Circularity chỉ nhạy khi quả méo mạnh (tỉ lệ trục ~2:1 mới xuống ~0,75).
-- Ngưỡng 1%/10% theo giáo trình không phù hợp mọi bộ dữ liệu: cần hiệu chỉnh (calibrate) và nêu rõ trong báo cáo.
+- Chỉ chỉnh ngưỡng bằng tập `calib`; tập `test` chỉ dùng để đánh giá cuối cùng.
+- Nhãn `healthy` kỳ vọng được phân loại LOAI 1 hoặc LOAI 2; nhãn `rotten` kỳ vọng LOAI 3.
+- `test_m1.py` hiện kiểm tra số vật thể, tỷ lệ mask và ảnh biên. Để tính IoU cần tạo ground-truth mask cho ảnh thật.
+- `test_m2.py` dùng mask từ M1; nếu M1 phân đoạn sai thì đặc trưng M2 cũng bị ảnh hưởng. Khi đọc kết quả cần xem ảnh minh họa.
+- Video băng chuyền là video mô phỏng chuyển động từ ảnh thật, không phải video quay thực tế. Nó kiểm tra tích hợp tracker và bỏ phiếu theo thời gian, nhưng không thay thế kiểm thử trên camera/video thực.
+- Mô hình có thể bỏ sót vết hỏng cùng màu vỏ hoặc rất mờ; các trường hợp này cần được ghi nhận trong báo cáo.

@@ -7,7 +7,6 @@ import config
 from m1_segmentation.pipeline_m1 import detect_fruits
 from m2_features.pipeline_md2 import extract_all_features
 from m3_classify_viz.classifier import classify_rule_based, load_thresholds
-from m2_features.defect_detection import detect_defects  # Nhớ import hàm detect_defects từ module 2 của bạn
 
 
 from pathlib import Path
@@ -53,15 +52,6 @@ def _overlay_mask(frame, mask, color=(54, 188, 148)):
     return overlay
 
 
-def _draw_boundary(frame, object_data):
-    out = frame.copy()
-    x, y, w, h = object_data.bbox
-    roi = out[y:y + h, x:x + w]
-    mask = object_data.mask
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    cv2.drawContours(roi, contours, -1, (35, 220, 170), 2)
-    return out
-
 def _dataset_images(fruit):
     test_dir = DATA_DIR / "test" / fruit
     if not test_dir.exists():
@@ -69,43 +59,56 @@ def _dataset_images(fruit):
     return sorted(test_dir.glob("*/*.png"))
 
 
-def analyze_defect(obj, fruit, features, canvas_shape):
-    fruit_cfg = getattr(config, "FRUIT_CFG", {}).get(fruit)
-    def_res = detect_defects(obj.crop_bgr, obj.mask, cfg=config.DEFECT, fruit_cfg=fruit_cfg, debug=True)
-    dbg = def_res.get("debug_steps", {})
-    if not dbg:
+def analyze_defect(obj, fruit, features, canvas_shape, defect_result=None):
+    """Tạo các bước minh họa phát hiện khuyết tật từ kết quả M2 đã có.
+
+    Hàm này không gọi lại detect_defects. ``defect_result`` phải là kết quả
+    detect_defects được giữ trong debug_data của extract_all_features.
+    """
+    if not defect_result:
         return []
 
+    debug_steps = defect_result.get("debug_steps", {})
+    if not debug_steps:
+        return []
+
+    fruit_cfg = getattr(config, "FRUIT_CFG", {}).get(fruit)
     default_sat = config.DEFECT.get("cluster_sat_max", 175.0)
     default_hue = config.DEFECT.get("cluster_hue_ranges", [(0, 14)])
     sat_cap = fruit_cfg.get("cluster_sat_max", default_sat) if fruit_cfg else default_sat
-    hue_rng = fruit_cfg.get("cluster_hue_ranges", default_hue) if fruit_cfg else default_hue
+    hue_ranges = fruit_cfg.get("cluster_hue_ranges", default_hue) if fruit_cfg else default_hue
 
-    enc = lambda img: _encode_image(img, bbox=obj.bbox, canvas_shape=canvas_shape, mask=obj.mask)
+    def encode_crop(image):
+        return _encode_image(
+            image,
+            bbox=obj.bbox,
+            canvas_shape=canvas_shape,
+            mask=obj.mask,
+        )
 
     return [
         {
             "title": "2.3.1 Gọt viền bóng rìa (Erosion)",
             "description": "Co mặt nạ quả vào trong để loại bỏ viền bóng đổ gắt và nhiễu nền ở mép quả (viền xanh: gốc, vàng: giữ lại).",
-            "img": enc(dbg["2_erode_border_vis"]),
+            "img": encode_crop(debug_steps["2_erode_border_vis"]),
             "metrics": [
-                {"label": "Erode px / ratio", "value": f"{config.DEFECT['erode_px']}px / {config.DEFECT['erode_ratio']*100:.1f}%"},
+                {"label": "Erode px / ratio", "value": f"{config.DEFECT['erode_px']}px / {config.DEFECT['erode_ratio'] * 100:.1f}%"},
             ],
         },
         {
             "title": "2.3.2 Phân cụm bất thường S/V theo bán kính & dải Hue lỗi",
             "description": "Khớp đường cong S và V theo bán kính hình cầu từ tâm ra viền; vùng suy giảm S hoặc tối kèm xỉn màu (S < ngưỡng trần) và nằm trong dải Hue lỗi của quả được tách vào cụm nghi hỏng (đỏ).",
-            "img": enc(dbg["3_kmeans_cluster_vis"]),
+            "img": encode_crop(debug_steps["3_kmeans_cluster_vis"]),
             "metrics": [
-                {"label": "Ref BGR", "value": f"({def_res['ref_bgr'][0]:.0f}, {def_res['ref_bgr'][1]:.0f}, {def_res['ref_bgr'][2]:.0f})"},
+                {"label": "Ref BGR", "value": f"({defect_result['ref_bgr'][0]:.0f}, {defect_result['ref_bgr'][1]:.0f}, {defect_result['ref_bgr'][2]:.0f})"},
                 {"label": "Ngưỡng S / Trần S", "value": f"ΔS>{config.DEFECT['radial_sat_thr']} / S<{sat_cap}"},
-                {"label": "Dải Hue lỗi", "value": f"{hue_rng}"},
+                {"label": "Dải Hue lỗi", "value": f"{hue_ranges}"},
             ],
         },
         {
             "title": "2.3.3 Tái tạo màu lành cục bộ (Bù bóng đổ)",
             "description": "Nội suy bề mặt da lành tự nhiên theo ánh sáng thực tế để triệt tiêu bóng đổ mượt mà không làm mất vết thâm.",
-            "img": enc(dbg["4_local_ref_map_bgr"]),
+            "img": encode_crop(debug_steps["4_local_ref_map_bgr"]),
             "metrics": [
                 {"label": "Sigma ratio", "value": f"{config.DEFECT['ref_sigma_ratio']}"},
             ],
@@ -113,16 +116,16 @@ def analyze_defect(obj, fruit, features, canvas_shape):
         {
             "title": "2.3.4 Bản đồ lệch màu cục bộ & Ngưỡng Otsu",
             "description": "Đo khoảng cách màu giữa ảnh gốc và bề mặt đã bù bóng đổ; vết thâm sắc nét nổi bật lên màu đỏ/vàng.",
-            "img": enc(dbg["5_dist_local_heatmap"]),
+            "img": encode_crop(debug_steps["5_dist_local_heatmap"]),
             "metrics": [
-                {"label": "Ngưỡng (thr)", "value": f"{def_res['threshold']:.1f}"},
+                {"label": "Ngưỡng (thr)", "value": f"{defect_result['threshold']:.1f}"},
                 {"label": "D0 min", "value": f"{config.DEFECT['d0_min']}"},
             ],
         },
         {
             "title": "2.3.5 Lọc nhiễu Morphology & Loại điểm chói",
             "description": "Loại bỏ điểm phản quang lóa sáng (glare), xóa đốm nhiễu nhỏ (Opening) và lấp lỗ trống bên trong vết bệnh (Closing).",
-            "img": enc(dbg["6_morphology_cleaned_mask"]),
+            "img": encode_crop(debug_steps["6_morphology_cleaned_mask"]),
             "metrics": [
                 {"label": "Open / Close", "value": f"{config.DEFECT['open_k']} / {config.DEFECT['close_k']} px"},
             ],
@@ -130,7 +133,11 @@ def analyze_defect(obj, fruit, features, canvas_shape):
         {
             "title": "2.3.6 Đóng khung & Lọc diện tích vết bệnh",
             "description": "Dùng Connected Components đếm số lượng và loại bỏ các đốm quá nhỏ dưới ngưỡng diện tích tối thiểu.",
-            "img": _encode_image(dbg["7_final_overlay_bgr"], bbox=obj.bbox, canvas_shape=canvas_shape),
+            "img": _encode_image(
+                debug_steps["7_final_overlay_bgr"],
+                bbox=obj.bbox,
+                canvas_shape=canvas_shape,
+            ),
             "metrics": [
                 {"label": "Số vết đạt chuẩn", "value": f"{features['n_spots']} vết"},
                 {"label": "Tỷ lệ hỏng", "value": f"{features['defect_ratio']:.2f}%"},
@@ -138,16 +145,25 @@ def analyze_defect(obj, fruit, features, canvas_shape):
         },
     ]
 
-def analyze_image(image_bgr, fruit):
+def analyze_image(image_bgr, fruit, debug=True):
+    """Phân loại một ảnh. debug=False chỉ trả kết quả, không dựng ảnh/Base64.
+
+    Mặc định debug=True để giữ nguyên hợp đồng API hiện tại của giao diện web.
+    """
     original = image_bgr.copy()
     t0 = time.perf_counter()
 
     # 1. Pipeline M1
     t_m1_start = time.perf_counter()
-    debug_out = detect_fruits(original, return_debug=True)
+    debug_out = detect_fruits(original, return_debug=debug)
     t_m1 = time.perf_counter() - t_m1_start
 
-    objs, mask, preprocessed, raw_mask = debug_out
+    if debug:
+        objs, mask, preprocessed, raw_mask = debug_out
+    else:
+        objs, mask = debug_out
+        preprocessed = None
+        raw_mask = None
     if not objs:
         print(f"[BENCHMARK - 1 ảnh ({fruit}, {original.shape[1]}x{original.shape[0]})] "
               f"M1: {t_m1*1000:.2f} ms ({t_m1:.4f} s) | Không phát hiện được quả")
@@ -156,7 +172,17 @@ def analyze_image(image_bgr, fruit):
 
     # 2. Pipeline M2
     t_m2_start = time.perf_counter()
-    features, m2_masks = extract_all_features(obj, fruit, return_debug=True)
+    m2_result = extract_all_features(
+        obj,
+        fruit,
+        return_debug=debug,
+        include_optional_features=debug,
+    )
+    if debug:
+        features, m2_masks = m2_result
+    else:
+        features = m2_result
+        m2_masks = None
     t_m2 = time.perf_counter() - t_m2_start
 
     # 3. Pipeline M3
@@ -173,7 +199,24 @@ def analyze_image(image_bgr, fruit):
         f"Tổng: {t_total*1000:.2f} ms ({t_total:.4f} s)"
     )
 
-    # --- Chỉ còn phần vẽ overlay hiển thị lên Web ---
+    # Luồng nhanh: không dựng ảnh trung gian, không mã hóa PNG/Base64.
+    if not debug:
+        return {
+            "ok": True,
+            "label": label,
+            "fruit": fruit,
+            "reason": reason,
+            "features": {
+                "ripe_ratio": round(float(features["ripe_ratio"]), 4),
+                "defect_ratio": round(float(features["defect_ratio"]), 3),
+                "n_spots": int(features["n_spots"]),
+                "circularity": round(float(features["circularity"]), 4),
+                "area_px": int(features["area_px"]),
+            },
+            "steps": [],
+        }
+
+    # Luồng debug: dựng ảnh minh họa để giao diện trình bày từng bước.
     x, y, w, h = obj.bbox
     raw_mask_vis = cv2.cvtColor(raw_mask, cv2.COLOR_GRAY2BGR)
     segmented_overlay = _overlay_mask(original, mask)
@@ -201,7 +244,10 @@ def analyze_image(image_bgr, fruit):
     contours_def, _ = cv2.findContours(full_dm, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(defect_overlay, contours_def, -1, (0, 230, 255), 2)
 
-    defect_substeps = analyze_defect(obj, fruit, features, original.shape)
+    defect_substeps = analyze_defect(
+        obj, fruit, features, original.shape,
+        defect_result=m2_masks.get("defect_result"),
+    )
    
     # 3. Ảnh kết quả
     grade_colors = {"LOAI 1": (54, 188, 148), "LOAI 2": (48, 170, 255), "LOAI 3": (72, 72, 255)}

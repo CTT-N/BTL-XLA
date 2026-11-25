@@ -1,65 +1,95 @@
+"""ĐẶC TRƯNG KÍCH THƯỚC VÀ HÌNH DẠNG.
+
+Thay đổi tối ưu:
+- Bổ sung ``include_hu`` cho phép bỏ phép tính 7 Hu Moments ở luồng dự đoán nhanh.
+- Mặc định ``include_hu=True`` nên test, calibration và mã gọi cũ không đổi.
+- Khi tắt Hu, key ``hu`` vẫn được trả về dưới dạng mảng 0 có 7 phần tử để
+  tương thích ``FEATURE_KEYS`` và ``validate_features``.
+
+Các đại lượng area, perimeter, circularity, đường kính hiệu dụng và aspect ratio
+vẫn được tính như trước; không thay đổi thuật toán quyết định phân loại.
 """
-ĐẶC TRƯNG KÍCH THƯỚC & HÌNH DẠNG
-    Area A = số pixel của vùng
-    Perimeter p = độ dài đường biên
-    Circularity = 4*pi*A / p^2   (=1 với hình tròn hoàn hảo)
-    d_e = 2*sqrt(A/pi)           (đường kính hiệu dụng)
-    Hu moments (7 mô men bất biến)
-"""
+
 import cv2
 import numpy as np
 import config
-
 from common.utils import _largest_contour
 
 
-"""
-    Chu vi tính trên contour đã làm trơn (trung bình trượt vòng tròn).
-    Lý do: đường biên bậc thang của pixel làm chu vi bị thổi phồng ~5% => Circularity của hình tròn
-    hoàn hảo chỉ ~0.9. Làm trơn giúp Circularity ~1.0 như lý thuyết.
-"""
 def smooth_contour_perimeter(contour, window=9):
-    pts = contour.reshape(-1, 2).astype(np.float64)
-    n = len(pts)
-    if n < window * 2:
+    """Tính chu vi trên contour đã làm trơn bằng trung bình trượt vòng tròn."""
+    points = contour.reshape(-1, 2).astype(np.float64)
+    point_count = len(points)
+    if point_count < window * 2:
         return float(cv2.arcLength(contour, True))
-    pad = window // 2
-    ext = np.vstack([pts[-pad:], pts, pts[:pad]])          # nối vòng
-    ker = np.ones(window) / window
-    xs = np.convolve(ext[:, 0], ker, mode="valid")
-    ys = np.convolve(ext[:, 1], ker, mode="valid")
-    sm = np.stack([xs, ys], axis=1)
-    return float(np.sqrt(((sm - np.roll(sm, -1, axis=0)) ** 2).sum(axis=1)).sum())
+
+    padding = window // 2
+    extended = np.vstack([points[-padding:], points, points[:padding]])
+    kernel = np.ones(window, dtype=np.float64) / window
+    smooth_x = np.convolve(extended[:, 0], kernel, mode="valid")
+    smooth_y = np.convolve(extended[:, 1], kernel, mode="valid")
+    smoothed = np.stack([smooth_x, smooth_y], axis=1)
+    return float(
+        np.sqrt(((smoothed - np.roll(smoothed, -1, axis=0)) ** 2).sum(axis=1)).sum()
+    )
 
 
 def compute_hu_moments(mask, log_scale=True):
-    """7 mô men bất biến Hu của mặt nạ nhị phân. log_scale=True để các giá trị cùng cỡ, dễ so sánh."""
-    m = cv2.moments(mask, binaryImage=True)
-    hu = cv2.HuMoments(m).flatten()
+    """Tính 7 Hu Moments; log_scale giúp các giá trị dễ so sánh hơn."""
+    moments = cv2.moments(mask, binaryImage=True)
+    hu = cv2.HuMoments(moments).flatten()
     if log_scale:
         hu = -np.sign(hu) * np.log10(np.abs(hu) + 1e-30)
     return hu
 
 
-def extract_shape_features(mask, cfg=None):
-    """
-    Lưu ý: Circularity được kẹp trong [0,1] vì lỗi lượng tử hoá pixel có thể làm nhích > 1.
+def extract_shape_features(mask, cfg=None, *, include_hu=True):
+    """Trích đặc trưng hình dạng.
+
+    ``include_hu`` mặc định True để bảo toàn hành vi cũ. Nếu False, ``hu`` là
+    mảng 0 (7,) và không gọi cv2.HuMoments.
     """
     cfg = cfg or config.SHAPE
-    c = _largest_contour(mask)
-    if c is None or cv2.contourArea(c) <= 0:
-        return dict(area_px=0, perimeter_px=0.0, circularity=0.0, d_e_px=0.0,
-                    aspect_ratio=1.0, hu=np.zeros(7))
+    contour = _largest_contour(mask)
 
-    area_px = int(cv2.countNonZero(mask))          # A = tổng số pixel (Ch.7)
-    A = float(cv2.contourArea(c))                  # diện tích theo contour, dùng cho Circularity
-    p = smooth_contour_perimeter(c)                # chu vi (contour đã làm trơn)
-    circularity = min(1.0, 4.0 * np.pi * A / (p ** 2)) if p > 0 else 0.0
-    d_e = 2.0 * np.sqrt(area_px / np.pi)
+    if contour is None or cv2.contourArea(contour) <= 0:
+        return {
+            "area_px": 0,
+            "perimeter_px": 0.0,
+            "circularity": 0.0,
+            "d_e_px": 0.0,
+            "aspect_ratio": 1.0,
+            "hu": np.zeros(7, dtype=np.float64),
+        }
 
-    (_, _), (w, h), _ = cv2.minAreaRect(c)
-    aspect = max(w, h) / min(w, h) if min(w, h) > 0 else 1.0
+    area_px = int(cv2.countNonZero(mask))
+    contour_area = float(cv2.contourArea(contour))
+    perimeter = smooth_contour_perimeter(contour)
+    circularity = (
+        min(1.0, 4.0 * np.pi * contour_area / (perimeter ** 2))
+        if perimeter > 0
+        else 0.0
+    )
+    equivalent_diameter = 2.0 * np.sqrt(area_px / np.pi)
 
-    return dict(area_px=area_px, perimeter_px=p, circularity=float(circularity),
-                d_e_px=float(d_e), aspect_ratio=float(aspect),
-                hu=compute_hu_moments(mask, cfg["hu_log_scale"]))
+    _, (width, height), _ = cv2.minAreaRect(contour)
+    aspect_ratio = (
+        max(width, height) / min(width, height)
+        if min(width, height) > 0
+        else 1.0
+    )
+
+    hu = (
+        compute_hu_moments(mask, cfg["hu_log_scale"])
+        if include_hu
+        else np.zeros(7, dtype=np.float64)
+    )
+
+    return {
+        "area_px": area_px,
+        "perimeter_px": perimeter,
+        "circularity": float(circularity),
+        "d_e_px": float(equivalent_diameter),
+        "aspect_ratio": float(aspect_ratio),
+        "hu": hu,
+    }

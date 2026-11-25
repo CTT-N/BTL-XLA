@@ -1,197 +1,294 @@
 """
-TEST MODULE 1 - ẢNH TĨNH (chạy ở thư mục gốc dự án):
-    python -m m1_segmentation.test_m1                                    # test bằng cảnh giả lập
-    python -m m1_segmentation.test_m1 --folder data/calib/apple/healthy  # xem tách nền trên ảnh thật
-    python -m m1_segmentation.test_m1 --folder data/calib/orange/rotten --method kmeans --n 12
-Kết quả ảnh lưu ở outputs/figures/.
+TEST MODULE 1 - KIỂM THỬ PHÂN ĐOẠN TRÊN ẢNH TRÁI CÂY THẬT.
+
+Chạy từ thư mục gốc dự án:
+    python -m m1_segmentation.test_m1
+    python -m m1_segmentation.test_m1 --fruit apple --split calib --n 12
+    python -m m1_segmentation.test_m1 --fruit orange --split test --label rotten
+    python -m m1_segmentation.test_m1 --folder data/calib/apple/healthy --n 12
+
+Nguồn ảnh mặc định: data/manifest.csv.
+Ảnh kết quả được lưu trong outputs/figures/.
+
+Lưu ý:
+- File này không tạo ảnh giả lập.
+- Dataset hiện chỉ có nhãn chất lượng (healthy/rotten), chưa có ground-truth mask.
+  Vì vậy bài test báo số vật thể, diện tích mask và ảnh biên để kiểm tra;
+  không báo IoU như bài test dùng mask chuẩn.
 """
+
 import argparse
+import csv
 import os
+
 import cv2
 import numpy as np
 
 import config
-from common.mock import make_mock_fruit
 from common.utils import imread, imwrite, montage
 from .pipeline_m1 import detect_fruits
 from .objects import extract_boundary
 
-BG_GRAY = (232, 230, 228)        # xám ngả trắng (BGR)
-BG_BLUE = (244, 232, 218)        # lam nhạt ngả trắng (BGR: B cao hơn R)
+
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp")
 
 
-def build_scene(bg, fruit_specs, size=(960, 540), noise=3.0, shadow=True, seed=0, vignette=0.0):
-    """Dựng 1 ảnh giả lập: nền + bóng đổ + các quả. Trả về (frame, [mask_gt_full,...])."""
-    W, H = size
-    rng = np.random.default_rng(seed)
-    scene = np.full((H, W, 3), bg, np.float32)
-    if vignette > 0:                       # nền tối dần ra góc + hơi lệch trái-phải (giống ảnh thật)
-        yy, xx = np.mgrid[0:H, 0:W]
-        r2 = ((xx - W / 2) / (W / 2)) ** 2 + ((yy - H / 2) / (H / 2)) ** 2
-        scene *= (1 - vignette * r2 - 0.08 * xx / W)[..., None]
-    scene = np.clip(scene, 0, 255).astype(np.uint8)
-    gts, placed = [], []
-    for kw, x0, y0 in fruit_specs:
-        o = make_mock_fruit(bg_color=bg, **kw)
-        placed.append((o, x0, y0))
-    if shadow:                                     # bóng đổ mềm lệch xuống dưới-phải
-        sh = np.zeros((H, W), np.float32)
-        for o, x0, y0 in placed:
-            h, w = o.mask.shape
-            cv2.ellipse(sh, (x0 + w // 2 + 10, y0 + h // 2 + 18), (w // 2 - 5, h // 2 - 5), 0, 0, 360, 1.0, -1)
-        sh = cv2.GaussianBlur(sh, (0, 0), 9)
-        scene = (scene * (1 - 0.14 * sh[..., None])).astype(np.uint8)
-    for o, x0, y0 in placed:
-        h, w = o.mask.shape
-        xs, ys = max(x0, 0), max(y0, 0)
-        xe, ye = min(x0 + w, W), min(y0 + h, H)
-        sub_m = o.mask[ys - y0:ye - y0, xs - x0:xe - x0] > 0
-        roi = scene[ys:ye, xs:xe]
-        roi[sub_m] = o.crop_bgr[ys - y0:ye - y0, xs - x0:xe - x0][sub_m]
-        g = np.zeros((H, W), np.uint8)
-        g[ys:ye, xs:xe][sub_m] = 255
-        gts.append(g)
-    if noise > 0:
-        scene = np.clip(scene + rng.normal(0, noise, scene.shape), 0, 255).astype(np.uint8)
-    return scene, gts
+def load_manifest_items(fruit="apple", split="calib", label=None, limit=None):
+    """Đọc danh sách ảnh thật từ manifest và chuyển path thành đường dẫn tuyệt đối."""
+    manifest_path = os.path.join(config.DATA_DIR, "manifest.csv")
+    if not os.path.isfile(manifest_path):
+        raise FileNotFoundError(
+            f"Không tìm thấy manifest: {manifest_path}. "
+            "Hãy chạy m1_segmentation.curate_dataset trước."
+        )
+
+    with open(manifest_path, "r", newline="", encoding="utf-8-sig") as file:
+        rows = list(csv.DictReader(file))
+
+    selected = [
+        row for row in rows
+        if row.get("fruit", "").lower() == fruit.lower()
+        and row.get("split", "").lower() == split.lower()
+        and (label is None or row.get("label", "").lower() == label.lower())
+    ]
+
+    if limit is not None:
+        selected = selected[:max(0, int(limit))]
+
+    for row in selected:
+        row["path"] = os.path.abspath(os.path.join(config.DATA_DIR, row["path"]))
+
+    if not selected:
+        raise ValueError(
+            f"Manifest không có ảnh phù hợp: fruit={fruit}, split={split}, label={label}."
+        )
+
+    return selected
 
 
-def _iou(a, b):
-    a, b = a > 0, b > 0
-    u = np.logical_or(a, b).sum()
-    return np.logical_and(a, b).sum() / u if u else 0.0
+def analyze_image(path, fruit, label, method):
+    """Chạy M1 trên một ảnh thật và trả ảnh minh họa trong bộ nhớ."""
+    image = imread(path)
+    segmentation_config = dict(config.SEGMENT)
+    segmentation_config["method"] = method
+
+    objects, full_mask = detect_fruits(image, seg_cfg=segmentation_config)
+    mask_ratio = float(cv2.countNonZero(full_mask)) / float(full_mask.size)
+
+    boundary = extract_boundary(full_mask)
+    overlay = image.copy()
+    overlay[boundary > 0] = (0, 255, 0)
+
+    title = f"{os.path.basename(path)} | {fruit}/{label} | objects={len(objects)}"
+    visualization = montage(
+        [image, full_mask, overlay],
+        ["Anh goc", "Mask M1", "Bien phan doan"],
+        height=240,
+    )
+
+    warning = len(objects) != 1 or not (0.08 < mask_ratio < 0.90)
+
+    print(
+        f"{os.path.basename(path):<42} "
+        f"label={label:<7} objects={len(objects):<2} "
+        f"mask_area={mask_ratio:6.1%}"
+        f"{'  <-- KIEM TRA' if warning else ''}"
+    )
+
+    if len(objects) > 1:
+        areas = [int(cv2.countNonZero(obj.mask)) for obj in objects]
+        print(f"    Diện tích từng vùng: {areas}")
+
+    return {
+        "path": path,
+        "fruit": fruit,
+        "label": label,
+        "n_objects": len(objects),
+        "mask_ratio": mask_ratio,
+        "warning": warning,
+        "visualization_image": visualization,
+    }
 
 
-def _full_mask(obj, shape):
-    m = np.zeros(shape[:2], np.uint8)
-    x, y, w, h = obj.bbox
-    m[y:y + h, x:x + w] = obj.mask
-    return m
 
+def save_contact_sheet(results, output_path, columns=2, tile_width=900):
+    """Ghép ảnh minh họa của nhiều ảnh đầu vào thành một ảnh tổng hợp dạng lưới."""
+    if not results:
+        raise ValueError("Không có kết quả để tạo ảnh tổng hợp.")
 
-def match_iou(objs, gts, shape):
-    """IoU tốt nhất của mỗi mặt nạ chuẩn với các quả phát hiện được."""
-    fm = [_full_mask(o, shape) for o in objs]
-    return [max([_iou(f, g) for f in fm], default=0.0) for g in gts]
-
-
-def build_still(size_fruit, kind, vg, bg=(215, 212, 210), seed=0, S=320, **kw):
-    """Ảnh tĩnh 320x320 giống dataset thật: 1 quả ở giữa, nền xám tối dần ra góc + lệch trái-phải."""
-    rng = np.random.default_rng(seed)
-    o = make_mock_fruit(kind, size=size_fruit, seed=seed, bg_color=bg, **kw)
-    yy, xx = np.mgrid[0:S, 0:S]
-    r2 = ((xx - S / 2) / (S / 2)) ** 2 + ((yy - S / 2) / (S / 2)) ** 2
-    sc = (np.full((S, S, 3), bg, np.float32) * (1 - vg * r2 - 0.10 * xx / S)[..., None]).clip(0, 255).astype(np.uint8)
-    h, w = o.mask.shape
-    x0, y0 = (S - w) // 2 + int(rng.integers(-20, 20)), (S - h) // 2 + int(rng.integers(-20, 20))
-    xs, ys, xe, ye = max(x0, 0), max(y0, 0), min(x0 + w, S), min(y0 + h, S)
-    m = o.mask[ys - y0:ye - y0, xs - x0:xe - x0] > 0
-    sc[ys:ye, xs:xe][m] = o.crop_bgr[ys - y0:ye - y0, xs - x0:xe - x0][m]
-    g = np.zeros((S, S), np.uint8)
-    g[ys:ye, xs:xe][m] = 255
-    return sc, g
-
-
-def run_mock():
-    specs = [(dict(kind="apple_red", size=230, seed=1), 40, 60),
-             (dict(kind="apple_green", size=230, n_spots=2, spot_radius=18, seed=2), 330, 60),
-             (dict(kind="orange", size=230, rot_fraction=0.4, seed=3), 620, 60)]
-    print("== IoU trung bình theo phương pháp x nền ==")
-    results = {}
-    for bg_name, bg in [("xam-trang", BG_GRAY), ("lam-nhat", BG_BLUE)]:
-        frame, gts = build_scene(bg, specs, seed=5)
-        for method in ("bg_dist", "otsu_s", "kmeans"):
-            cfg = dict(config.SEGMENT, method=method)
-            objs, mask = detect_fruits(frame, seg_cfg=cfg)
-            ious = match_iou(objs, gts, frame.shape)
-            results[(bg_name, method)] = (len(objs), float(np.mean(ious)), frame, objs, mask)
-            print(f"{bg_name:<10} {method:<8} so_qua={len(objs)}  IoU={np.mean(ious):.3f}  "
-                  f"(min={min(ious):.3f})")
-
-    # --- kiểm tra bắt buộc cho phương pháp chính ---
-    for bg_name in ("xam-trang", "lam-nhat"):
-        n, iou, *_ = results[(bg_name, "bg_dist")]
-        assert n == 3, f"[{bg_name}] phát hiện {n} quả, cần 3"
-        assert iou > 0.95, f"[{bg_name}] IoU {iou:.3f} < 0.95"
-
-    # nền trống (chỉ nền + nhiễu) -> 0 quả
-    for bg in (BG_GRAY, BG_BLUE):
-        empty, _ = build_scene(bg, [], noise=4.0, seed=9)
-        objs, _ = detect_fruits(empty)
-        assert len(objs) == 0, "nền trống mà phát hiện quả (tăng min_dist/min_area)"
-
-    # nền vignette (tối dần ra góc) - tình huống của ảnh thật
-    print("\n== Nền vignette ==")
-    for vg in (0.12, 0.2):
-        frame, gts = build_scene(BG_GRAY, specs, seed=5, vignette=vg)
-        for model in ("const", "surface"):
-            cfg = dict(config.SEGMENT, bg_model=model)
-            objs, mask = detect_fruits(frame, seg_cfg=cfg)
-            ious = match_iou(objs, gts, frame.shape)
-            print(f"vignette={vg:<5} bg_model={model:<8} so_vat={len(objs)} IoU={np.mean(ious):.3f}")
-            if model == "surface":
-                assert len(objs) == 3 and np.mean(ious) > 0.95, f"nền vignette {vg}: IoU {np.mean(ious):.3f}"
-
-    # ảnh tĩnh giống dataset thật: quả chiếm ~25-45% khung, nền vignette mạnh
-    print("\n== Ảnh tĩnh 320x320, nền vignette ==")
-    cases = [("apple_red", 150, {}), ("apple_green", 170, {}), ("orange", 180, dict(rot_fraction=0.3)),
-             ("apple_red", 160, dict(n_spots=3, spot_radius=18)), ("orange", 130, {}),
-             ("apple_green", 190, dict(rot_fraction=0.45))]
-    for vg in (0.0, 0.15, 0.3):
-        ious, nobj = [], []
-        for i, (k, sz, kw) in enumerate(cases):
-            sc, g = build_still(sz, k, vg, seed=i, **kw)
-            objs, _ = detect_fruits(sc)
-            nobj.append(len(objs))
-            ious.append(max(match_iou(objs, [g], sc.shape)) if objs else 0.0)
-        print(f"vignette={vg:<5} IoU_tb={np.mean(ious):.3f} (min={min(ious):.3f})  dung 1 vat: {sum(n == 1 for n in nobj)}/{len(nobj)}")
-        assert min(ious) > 0.93 and all(n == 1 for n in nobj), f"ảnh tĩnh vignette {vg} tách sai"
-
-    print("\n>>> TẤT CẢ SANITY CHECK ĐẠT")
-    # ảnh minh hoạ
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     rows = []
-    for bg_name in ("xam-trang", "lam-nhat"):
-        _, _, frame, objs, mask = results[(bg_name, "bg_dist")]
-        vis = frame.copy()
-        for o in objs:
-            x, y, w, h = o.bbox
-            b = extract_boundary(o.mask)
-            vis[y:y + h, x:x + w][b > 0] = (0, 255, 0)
-        rows.append(montage([frame, mask, vis], [bg_name + " goc", "mask", "bien (xanh)"], height=220))
-    out = os.path.join(config.OUT_DIR, "figures", "m1_demo_mock.png")
-    imwrite(out, np.vstack(rows))
-    print("Đã lưu:", out)
+    tile_height = 300
+    gap = 14
+    header_height = 34
+
+    for start in range(0, len(results), columns):
+        batch = results[start:start + columns]
+        row_tiles = []
+        for result in batch:
+            source = result["visualization_image"]
+            h, w = source.shape[:2]
+            scale = min((tile_width - 20) / w, (tile_height - header_height - 12) / h)
+            resized = cv2.resize(
+                source, (max(1, int(w * scale)), max(1, int(h * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+            tile = np.full((tile_height, tile_width, 3), 245, dtype=np.uint8)
+            x = (tile_width - resized.shape[1]) // 2
+            y = header_height + (tile_height - header_height - resized.shape[0]) // 2
+            tile[y:y + resized.shape[0], x:x + resized.shape[1]] = resized
+
+            filename = os.path.basename(result["path"])
+            caption = f'{filename} | {result["fruit"]}/{result["label"]} | objects={result["n_objects"]}'
+            cv2.putText(tile, caption[:105], (10, 23), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.52, (30, 30, 30), 1, cv2.LINE_AA)
+            row_tiles.append(tile)
+
+        while len(row_tiles) < columns:
+            row_tiles.append(np.full((tile_height, tile_width, 3), 245, dtype=np.uint8))
+        rows.append(cv2.hconcat([
+            tile if i == 0 else cv2.copyMakeBorder(
+                tile, 0, 0, gap, 0, cv2.BORDER_CONSTANT, value=(255, 255, 255)
+            )
+            for i, tile in enumerate(row_tiles)
+        ]))
+
+    sheet = cv2.vconcat([
+        row if i == 0 else cv2.copyMakeBorder(
+            row, gap, 0, 0, 0, cv2.BORDER_CONSTANT, value=(255, 255, 255)
+        )
+        for i, row in enumerate(rows)
+    ])
+    imwrite(output_path, sheet)
+    return output_path
 
 
-def run_folder(folder, n, method):
-    cfg = dict(config.SEGMENT, method=method)
-    files = sorted(f for f in os.listdir(folder) if f.lower().endswith((".png", ".jpg", ".jpeg")))[:n]
-    tiles, warn = [], 0
-    for f in files:
-        img = imread(os.path.join(folder, f))
-        objs, mask = detect_fruits(img, seg_cfg=cfg)
-        ratio = float((mask > 0).mean())
-        flag = ""
-        if len(objs) != 1 or not (0.08 < ratio < 0.90):
-            flag = "  <-- KIEM TRA"
-            warn += 1
-        print(f"{f:<36} so_vat={len(objs)}  dien_tich_mask={ratio:5.1%}{flag}")
-        vis = img.copy()
-        vis[extract_boundary(mask) > 0] = (0, 255, 0)
-        tiles.append(cv2.resize(np.hstack([img, vis]), (320, 160)))
-    cols = 2
-    while len(tiles) % cols:
-        tiles.append(np.zeros_like(tiles[0]))
-    grid = np.vstack([np.hstack(tiles[i:i + cols]) for i in range(0, len(tiles), cols)])
-    out = os.path.join(config.OUT_DIR, "figures", f"m1_{os.path.basename(folder.rstrip('/\\\\'))}_{method}.png")
-    imwrite(out, grid)
-    print(f"\n{warn}/{len(files)} ảnh cần kiểm tra. Đã lưu: {out}")
+def run_items(items, fruit, method, summary_tag="results"):
+    """Chạy M1 trên danh sách ảnh, bỏ qua ảnh bị thiếu/hỏng và tổng hợp kết quả."""
+    results = []
+    missing = []
+
+    for item in items:
+        path = item["path"]
+        if not os.path.isfile(path):
+            missing.append(path)
+            print(f"[THIẾU ẢNH] {path}")
+            continue
+
+        try:
+            results.append(
+                analyze_image(
+                    path=path,
+                    fruit=fruit,
+                    label=item.get("label", "unknown"),
+                    method=method,
+                )
+            )
+        except Exception as error:
+            print(f"[LỖI] {path}: {error}")
+
+    if missing:
+        print(f"\n[CẢNH BÁO] Manifest có {len(missing)} đường dẫn ảnh không tồn tại.")
+
+    if not results:
+        raise RuntimeError(
+            "Không xử lý được ảnh nào. Kiểm tra data/manifest.csv và thư mục data."
+        )
+
+    warning_count = sum(result["warning"] for result in results)
+    print("\n=== TỔNG KẾT KIỂM THỬ M1 ===")
+    print(f"Ảnh xử lý thành công : {len(results)}")
+    print(f"Ảnh cần kiểm tra     : {warning_count}")
+    print(f"Phương pháp          : {method}")
+
+    output_path = os.path.join(
+        config.OUT_DIR, "figures", f"m1_summary_{summary_tag}.png"
+    )
+    save_contact_sheet(results, output_path)
+    print(f"Ảnh tổng hợp M1      : {output_path}")
+
+    return results
+
+
+def run_manifest(fruit="apple", split="calib", label=None, n=12, method=None):
+    """Kiểm thử M1 bằng ảnh được chọn từ manifest."""
+    method = method or config.SEGMENT["method"]
+    items = load_manifest_items(fruit=fruit, split=split, label=label, limit=n)
+
+    existing = [item for item in items if os.path.isfile(item["path"])]
+    if not existing:
+        raise FileNotFoundError(
+            "Các đường dẫn trong manifest không trỏ tới ảnh tồn tại. "
+            "Hãy kiểm tra data/ và chạy lại bước chuẩn hóa dataset."
+        )
+
+    print(
+        f"Kiểm thử M1: fruit={fruit}, split={split}, "
+        f"label={label or 'all'}, images={len(existing)}, method={method}"
+    )
+    summary_tag = f"{fruit}_{split}_{label or 'all'}_{method}"
+    return run_items(existing, fruit, method, summary_tag)
+
+
+def run_folder(folder, n=12, method=None, fruit="apple"):
+    """Kiểm thử M1 trên một thư mục ảnh thật được chỉ định trực tiếp."""
+    method = method or config.SEGMENT["method"]
+    if not os.path.isdir(folder):
+        raise NotADirectoryError(f"Không tìm thấy thư mục ảnh: {folder}")
+
+    files = [
+        os.path.join(folder, name)
+        for name in sorted(os.listdir(folder))
+        if name.lower().endswith(IMAGE_EXTENSIONS)
+    ][:max(0, int(n))]
+
+    if not files:
+        raise ValueError(f"Thư mục không có ảnh hợp lệ: {folder}")
+
+    items = [
+        {
+            "path": os.path.abspath(path),
+            "label": os.path.basename(os.path.dirname(path)),
+        }
+        for path in files
+    ]
+    summary_tag = f"folder_{os.path.basename(os.path.normpath(folder))}_{method}"
+    return run_items(items, fruit, method, summary_tag)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Kiểm thử phân đoạn M1 trên ảnh trái cây thật."
+    )
+    parser.add_argument("--folder", default=None, help="Thư mục ảnh thật tùy chọn.")
+    parser.add_argument(
+        "--fruit", default="apple", choices=sorted(config.FRUIT_CFG),
+        help="Loại trái cây trong manifest.",
+    )
+    parser.add_argument(
+        "--split", default="calib", choices=("calib", "test"),
+        help="Tập ảnh trong manifest. Mặc định dùng calib.",
+    )
+    parser.add_argument(
+        "--label", default=None, choices=("healthy", "rotten"),
+        help="Lọc theo nhãn; bỏ trống để lấy cả hai nhãn.",
+    )
+    parser.add_argument("--n", type=int, default=12, help="Số ảnh tối đa.")
+    parser.add_argument(
+        "--method", default=config.SEGMENT["method"],
+        choices=("bg_dist", "otsu_s", "kmeans"),
+        help="Phương pháp phân đoạn cần kiểm tra.",
+    )
+    args = parser.parse_args()
+
+    if args.n <= 0:
+        parser.error("--n phải lớn hơn 0.")
+
+    if args.folder:
+        run_folder(args.folder, args.n, args.method, args.fruit)
+    else:
+        run_manifest(args.fruit, args.split, args.label, args.n, args.method)
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--folder")
-    ap.add_argument("--n", type=int, default=12)
-    ap.add_argument("--method", default=config.SEGMENT["method"], choices=["bg_dist", "otsu_s", "kmeans"])
-    a = ap.parse_args()
-    run_folder(a.folder, a.n, a.method) if a.folder else run_mock()
+    main()
