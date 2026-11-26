@@ -9,8 +9,6 @@ Chạy từ thư mục gốc dự án:
 
 Luồng kiểm thử:
     Ảnh thật -> M1 detect_fruits() -> FruitObject -> M2 extract_all_features()
-
-Không sử dụng make_mock_fruit() hoặc mask tạm Otsu-S.
 """
 
 import argparse
@@ -88,13 +86,10 @@ def _print_features(name, features):
         f"{name:<38} "
         f"defect={features['defect_ratio']:6.2f}%  "
         f"spots={features['n_spots']:<3d} "
+        f"area={features['area_px']:<8d}px "
+        f"perimeter={features['perimeter_px']:.1f}px  "
         f"circ={features['circularity']:.3f}  "
-        f"ripe={features['ripe_ratio']:.3f}  "
-        f"d_e={features['d_e_px']:.1f}px  "
-        f"AR={features['aspect_ratio']:.2f}  "
-        f"H={features['mean_h']:.1f} "
-        f"S={features['mean_s']:.1f} "
-        f"V={features['mean_v']:.1f}"
+        f"ripe={features['ripe_ratio']:.3f}"
     )
 
 

@@ -12,7 +12,7 @@ Bỏ qua thư mục Formalin-mixed và các file không phải ảnh (vd desktop
 
 Chạy ở thư mục gốc dự án:
     python -m m1_segmentation.curate_dataset
-    python -m m1_segmentation.curate_dataset --n_calib 20 --n_test 30 --size 320
+    python -m m1_segmentation.curate_dataset --n_calib 120 --n_test 60 --size 320
 """
 import argparse
 import csv

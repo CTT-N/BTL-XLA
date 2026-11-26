@@ -22,9 +22,9 @@ from .classifier import classify_rule_based, majority_grade, load_thresholds
 from .video_io import get_video_info, read_video_frames, create_writer
 from .visualize import draw_overlay
 
-SCALARS = ("defect_ratio", "n_spots", "circularity", "ripe_ratio", "d_e_px", "area_px")
+SCALARS = ("defect_ratio", "n_spots", "circularity", "ripe_ratio", "area_px", "perimeter_px")
 CSV_FIELDS = ["track_id", "frame", "cx", "cy", "label", "pass", "defect_ratio", "n_spots",
-              "circularity", "ripe_ratio", "d_e_px", "area_px", "reason"]
+              "circularity", "ripe_ratio", "area_px", "perimeter_px", "reason"]
 
 
 class _Track:

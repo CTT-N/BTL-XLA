@@ -24,8 +24,7 @@ from m2_features.pipeline_md2 import extract_all_features
 from .classifier import classify_rule_based, load_thresholds
 from .evaluate import binary_metrics, print_metrics, plot_confusion
 
-COLS = ["defect_ratio", "n_spots", "circularity", "ripe_ratio", "d_e_px", "area_px",
-        "aspect_ratio", "mean_h", "mean_s", "mean_v"]
+COLS = ["defect_ratio", "n_spots", "circularity", "ripe_ratio", "area_px", "perimeter_px"]
 
 
 def image_features(path, fruit):
@@ -70,7 +69,7 @@ def build_table_from_video(fruit):
     pairs, dup, missed = match_results_to_gt(res["results"], gt)
     print(f"Video calib: ghép {len(pairs)}/{len(gt)} quả (trùng={dup}, bỏ sót={missed})")
     rows = [dict(path=g["path"], label=g["label"], n_objects=1,
-                 **{k: float(r[k]) for k in ("defect_ratio", "n_spots", "circularity", "ripe_ratio", "d_e_px", "area_px")})
+                 **{k: float(r[k]) for k in ("defect_ratio", "n_spots", "circularity", "ripe_ratio", "area_px", "perimeter_px")})
             for r, g in pairs]
     out = os.path.join(config.OUT_DIR, f"features_{fruit}_calib_video.csv")
     with open(out, "w", newline="", encoding="utf-8") as f:

@@ -212,7 +212,7 @@ def run_items(items, fruit, method, summary_tag="results"):
 
 def run_manifest(fruit="apple", split="calib", label=None, n=12, method=None):
     """Kiểm thử M1 bằng ảnh được chọn từ manifest."""
-    method = method or config.SEGMENT["method"]
+    method = "bg_dist"
     items = load_manifest_items(fruit=fruit, split=split, label=label, limit=n)
 
     existing = [item for item in items if os.path.isfile(item["path"])]
@@ -232,7 +232,7 @@ def run_manifest(fruit="apple", split="calib", label=None, n=12, method=None):
 
 def run_folder(folder, n=12, method=None, fruit="apple"):
     """Kiểm thử M1 trên một thư mục ảnh thật được chỉ định trực tiếp."""
-    method = method or config.SEGMENT["method"]
+    method = "bg_dist"
     if not os.path.isdir(folder):
         raise NotADirectoryError(f"Không tìm thấy thư mục ảnh: {folder}")
 
@@ -276,8 +276,8 @@ def main():
     parser.add_argument("--n", type=int, default=12, help="Số ảnh tối đa.")
     parser.add_argument(
         "--method", default=config.SEGMENT["method"],
-        choices=("bg_dist", "otsu_s", "kmeans"),
-        help="Phương pháp phân đoạn cần kiểm tra.",
+        choices=("bg_dist",),
+        help="Phương pháp phân đoạn duy nhất: bg_dist.",
     )
     args = parser.parse_args()
 

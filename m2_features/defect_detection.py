@@ -4,19 +4,18 @@ PHÁT HIỆN KHUYẾT TẬT
 Các bước:
   1. Làm mịn Gaussian nhẹ
   2. Co mặt nạ quả để bỏ viền (viền hay tối do bóng)
-  3. Xác định MÀU LÀNH tham chiếu:
-       K-means K=2 trên màu pixel. Nếu 2 cụm tách xa nhau (có vùng hỏng rộng) -> chọn cụm
-       "lành" = cụm có nhiều pixel nằm trong dải màu đạt của loại quả (Color Slicing);
-       nếu không thì dùng trung vị toàn quả.
-  4. Màu lành CỤC BỘ tại từng pixel = trung bình Gaussian có trọng số (loại pixel nghi hỏng, lặp 3 vòng)
+  3. Radial Anomaly Detection: khớp đa thức bậc 1 theo rho^power (polyfit) cho S và V,
+     sau đó xác định vùng bất thường theo độ suy giảm S/V và dải Hue nghi lỗi.
+  4. Ước lượng màu lành đại diện từ vùng không bị đánh dấu bất thường.
+  5. Màu lành CỤC BỘ tại từng pixel = trung bình Gaussian có trọng số (loại pixel nghi hỏng, lặp 3 vòng)
      => bóng đổ mượt (rìa tối hơn tâm) KHÔNG bị nhận nhầm là vết; vết thâm sắc nét thì nổi lên.
-  5. Khoảng cách Euclid RGB:  D(z,a) = sqrt((zR-aR)^2+(zG-aG)^2+(zB-aB)^2) > D0
+  6. Khoảng cách Euclid RGB:  D(z,a) = sqrt((zR-aR)^2+(zG-aG)^2+(zB-aB)^2) > D0
      Ngưỡng cục bộ = max(Otsu(D), D0_min)
      + pixel lệch xa màu lành toàn quả (d_global_min) + pixel quá tối (V < dark_v).
      Điểm chói phản quang (S thấp, V cao) bị loại trừ.
-  6. Opening xoá đốm li ti, Closing lấp lỗ
-  7. Connected Component Labeling: đếm vết + diện tích từng vết
-  8. P_loi = sum(A_benh) / A_qua * 100%
+  7. Opening xoá đốm li ti, Closing lấp lỗ
+  8. Connected Component Labeling: đếm vết + diện tích từng vết
+  9. P_loi = sum(A_benh) / A_qua * 100%
 """
 
 import cv2
@@ -26,18 +25,18 @@ from common.utils import ellipse_kernel
 
 
 """
-    Khớp quy luật hình cầu từ tâm (rho=0) ra viền (rho=1) dựa trên S và V:
+    Radial Anomaly Detection: khớp đa thức bằng np.polyfit từ tâm (rho=0) ra viền (rho=1) dựa trên S và V:
     - Saturation tăng ra viền: S_exp = a_s + b_s * (rho^power)  (b_s >= 0)
     - Value giảm ra viền:      V_exp = a_v + b_v * (rho^power)  (b_v <= 0)
-    Chỉ đẩy vào `cluster_def` khi thỏa mãn cả điều kiện suy giảm S/V VÀ nằm trong dải Hue nghi lỗi của loại quả đó.
+    Đánh dấu bất thường khi thỏa mãn điều kiện suy giảm S/V và nằm trong dải Hue nghi lỗi của loại quả đó.
 """
 def _fit_radial_anomaly(hsv, mask, inside, fit_mask, cfg, fruit_cfg=None):
     f_cfg = fruit_cfg or {}
     power = cfg.get("radial_sat_power", 2.0)
     sat_thr = cfg.get("radial_sat_thr", 28.0)
     val_thr = cfg.get("radial_val_thr", 20.0)
-    sat_max_cap = f_cfg.get("cluster_sat_max", cfg.get("cluster_sat_max", 175.0))
-    hue_ranges = f_cfg.get("cluster_hue_ranges", cfg.get("cluster_hue_ranges", [(0, 14)]))
+    sat_max_cap = f_cfg.get("radial_sat_max", cfg.get("radial_sat_max", 175.0))
+    hue_ranges = f_cfg.get("radial_hue_ranges", cfg.get("radial_hue_ranges", [(0, 14)]))
 
     dist_to_edge = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
     max_d = float(dist_to_edge.max())
@@ -124,7 +123,7 @@ def detect_defects(crop_bgr, mask, cfg=None, fruit_cfg=None, debug=False):
         inner = mask.copy()
     inside = inner > 0
 
-    # 3) Phân cụm Lành / Lỗi theo quy luật giảm Saturation bậc 2 của hình cầu
+    # 3) Radial Anomaly Detection: fit polyfit cho S/V theo rho^power.
     hsv = cv2.cvtColor(smooth, cv2.COLOR_BGR2HSV)
     v = hsv[..., 2]
     hl_raw = ((hsv[..., 1] < cfg["highlight_s_max"]) & (v > cfg["highlight_v_min"])).astype(np.uint8) * 255
@@ -134,23 +133,23 @@ def detect_defects(crop_bgr, mask, cfg=None, fruit_cfg=None, debug=False):
     if fit_mask.sum() < 50:
         fit_mask = inside
 
-    # Vòng 1: Fit sơ bộ trên toàn bộ vùng không chói
-    cluster_def = _fit_radial_anomaly(hsv, mask, inside, fit_mask, cfg, fruit_cfg) & ~highlight
+    # Vòng 1: fit radial anomaly sơ bộ trên toàn bộ vùng không chói.
+    radial_defect = _fit_radial_anomaly(hsv, mask, inside, fit_mask, cfg, fruit_cfg) & ~highlight
 
-    # Vòng 2 (Refit): Fit lại đường cong hình cầu trên vùng SẠCH (đã bỏ cluster_def)
-    clean_fit = fit_mask & ~cluster_def
+    # Vòng 2 (refit): fit lại đường cong S/V trên vùng sạch đã bỏ pixel bất thường.
+    clean_fit = fit_mask & ~radial_defect
     if clean_fit.sum() >= 50:
-        cluster_def = _fit_radial_anomaly(hsv, mask, inside, clean_fit, cfg, fruit_cfg) & ~highlight
+        radial_defect = _fit_radial_anomaly(hsv, mask, inside, clean_fit, cfg, fruit_cfg) & ~highlight
 
-    # Suy ra màu lành đại diện `ref` và khoảng cách toàn cục `dist_g` từ cụm lành còn lại
+    # Suy ra màu lành đại diện `ref` và khoảng cách toàn cục `dist_g` từ vùng còn lại.
     healthy_pixels = smooth_f[clean_fit if clean_fit.sum() >= 50 else fit_mask]
     ref = np.median(healthy_pixels, axis=0).astype(np.float32)
     dist_g = np.sqrt(((smooth_f - ref[None, None, :]) ** 2).sum(axis=2))
-    split = bool(cluster_def.any())
+    split = bool(radial_defect.any())
 
     # 4) màu lành cục bộ (bù bóng đổ - loại bỏ cả cụm hỏng lẫn điểm chói khi nội suy)
     sigma = max(5.0, cfg["ref_sigma_ratio"] * d_e)
-    init_w = (fit_mask & ~cluster_def) if split else fit_mask
+    init_w = (fit_mask & ~radial_defect) if split else fit_mask
     if init_w.sum() < 50:
         init_w = inside
     ref_map = estimate_local_reference(smooth_f, inside, sigma, init_w, cfg["d0_min"], ref)
@@ -166,7 +165,7 @@ def detect_defects(crop_bgr, mask, cfg=None, fruit_cfg=None, debug=False):
     cand = (dist > thr) & inside
     if dist_g is not None:
         cand |= (dist_g > cfg["d_global_min"]) & inside
-    cand |= cluster_def
+    cand |= radial_defect
     cand |= (v < cfg["dark_v"]) & inside
     cand &= ~highlight
     raw = cand.astype(np.uint8) * 255
@@ -199,12 +198,12 @@ def detect_defects(crop_bgr, mask, cfg=None, fruit_cfg=None, debug=False):
                ref_bgr=tuple(float(x) for x in ref), threshold=thr, dist_map=dist)
     if debug:
         res["debug_steps"] = _build_defect_debug(
-            crop_bgr, mask, inner, inside, ref, cluster_def, ref_map, dist, raw, defect_mask, spots
+            crop_bgr, mask, inner, inside, ref, radial_defect, ref_map, dist, raw, defect_mask, spots
         )
     return res
 
 # phục vụ ảnh tĩnh trên web
-def _build_defect_debug(crop_bgr, mask, inner, inside, ref, cluster_def, ref_map, dist, raw, defect_mask, spots):
+def _build_defect_debug(crop_bgr, mask, inner, inside, ref, radial_defect, ref_map, dist, raw, defect_mask, spots):
     bg = (32, 36, 48)
     base = crop_bgr.copy()
     base[mask == 0] = bg
@@ -215,11 +214,11 @@ def _build_defect_debug(crop_bgr, mask, inner, inside, ref, cluster_def, ref_map
         cnts, _ = cv2.findContours(cnt_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         cv2.drawContours(erode_vis, cnts, -1, color, 2)
 
-    # 2.3.2: Ảnh phân cụm (Xanh ngọc = Cụm lành, Đỏ = Cụm nghi hỏng)
-    kmeans_vis = base.copy()
-    healthy_zone = inside & ~cluster_def
-    kmeans_vis[healthy_zone] = (kmeans_vis[healthy_zone] * 0.4 + np.array([54, 188, 148]) * 0.6).astype(np.uint8)
-    kmeans_vis[cluster_def] = (kmeans_vis[cluster_def] * 0.35 + np.array([24, 72, 255]) * 0.65).astype(np.uint8)
+    # 2.3.2: Radial Anomaly Detection (xanh ngọc = vùng tham chiếu, đỏ = bất thường).
+    radial_vis = base.copy()
+    healthy_zone = inside & ~radial_defect
+    radial_vis[healthy_zone] = (radial_vis[healthy_zone] * 0.4 + np.array([54, 188, 148]) * 0.6).astype(np.uint8)
+    radial_vis[radial_defect] = (radial_vis[radial_defect] * 0.35 + np.array([24, 72, 255]) * 0.65).astype(np.uint8)
 
     # 2.3.3: Bản đồ màu lành cục bộ đã bù bóng đổ
     ref_map_vis = np.clip(ref_map, 0, 255).astype(np.uint8)
@@ -241,7 +240,7 @@ def _build_defect_debug(crop_bgr, mask, inner, inside, ref, cluster_def, ref_map
 
     return {
         "2_erode_border_vis": erode_vis,
-        "3_kmeans_cluster_vis": kmeans_vis,
+        "3_radial_anomaly_vis": radial_vis,
         "4_local_ref_map_bgr": ref_map_vis,
         "5_dist_local_heatmap": dist_local_vis,
         "6_morphology_cleaned_mask": raw.copy(),
