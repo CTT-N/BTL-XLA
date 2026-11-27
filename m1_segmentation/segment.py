@@ -11,11 +11,7 @@ import cv2
 import numpy as np
 import config
 
-
-def _ellipse(k):
-    k = max(1, int(k)) | 1
-    return cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
-
+from common.utils import ellipse_kernel
 
 def _poly_design(xn, yn):
     """Ma trận thiết kế [1, x, y, x², xy, y², (x²+y²)²]."""
@@ -141,7 +137,7 @@ def _bg_dist_mask_core(img, cfg):
         radius = max(8, int(0.05 * min(img.shape[:2])))
         exclusion = cv2.dilate(
             foreground.astype(np.uint8) * 255,
-            _ellipse(2 * radius + 1),
+            ellipse_kernel(2 * radius + 1),
         )
         background = estimate_background_surface(
             img,
@@ -169,8 +165,8 @@ def _bg_dist_mask_core(img, cfg):
 
 def clean_mask(mask, open_k=5, close_k=9, fill_holes=True):
     """Morphological Opening/Closing và lấp lỗ trong vùng quả."""
-    cleaned = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _ellipse(open_k))
-    cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_CLOSE, _ellipse(close_k))
+    cleaned = cv2.morphologyEx(mask, cv2.MORPH_OPEN, ellipse_kernel(open_k))
+    cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_CLOSE, ellipse_kernel(close_k))
 
     if fill_holes:
         contours, _ = cv2.findContours(
@@ -192,9 +188,9 @@ def segment_fruits(frame_pre, cfg=None, return_raw=False):
     raw_mask = _bg_dist_mask(frame_pre, cfg)
     mask = clean_mask(
         raw_mask,
-        cfg["open_k"],
-        cfg["close_k"],
-        cfg["fill_holes"],
+        int(cfg["open_k"]),
+        int(cfg["close_k"]),
+        bool(cfg["fill_holes"]),
     )
     if return_raw:
         return mask, raw_mask

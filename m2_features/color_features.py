@@ -23,12 +23,8 @@ def ripe_pixel_mask(h, s, v, fruit_cfg):
 
 
 def extract_color_features(
-    crop_bgr,
-    mask,
-    fruit="apple",
-    fruit_cfg=None,
-    cfg=None,
-    *,
+    crop_bgr, mask,
+    fruit="apple", fruit_cfg=None, cfg=None, *,
     return_debug=False,
 ):
     """Dùng HSV/Color Slicing để tính ripe_ratio; không tạo feature mean HSV hay Histogram."""
