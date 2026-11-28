@@ -49,7 +49,11 @@ def select_from_manifest(manifest_csv, data_dir, fruit, split, n_per_label, seed
     rng = random.Random(seed)
     items = []
     for label in ("healthy", "rotten"):
-        pool = [r for r in rows if r["fruit"] == fruit and r["split"] == split and r["label"] == label]
+        pool = [
+            r for r in rows
+            if r["fruit"] == fruit and r["split"] == split and r["label"] == label
+            and os.path.isfile(os.path.join(data_dir, r["path"]))
+        ]
         rng.shuffle(pool)
         items += [dict(path=os.path.join(data_dir, r["path"]), fruit=fruit, label=label) for r in pool[:n_per_label]]
     rng.shuffle(items)
@@ -108,7 +112,7 @@ def make_conveyor_video(items, out_path, gt_path=None, cfg=None, seed=0):
         w.writerow(["idx", "path", "fruit", "label", "x0", "y", "speed", "size"])
         for i, it in enumerate(items):
             w.writerow([i, it["path"], it["fruit"], it["label"], x0[i], ys[i], speed, size])
-    print(f"Video: {out_path} ({n_frames} frame, {n_frames / fps:.0f}s, {len(items)} quả, màu băng chuyền BGR={tuple(int(x) for x in belt)})\nGround truth: {gt_path}")
+    print(f"Video: {ascii(out_path)} ({n_frames} frames, {n_frames / fps:.0f}s, {len(items)} items, belt BGR={tuple(int(x) for x in belt)})\nGround truth: {ascii(gt_path)}")
     return out_path, gt_path
 
 

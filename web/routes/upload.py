@@ -59,8 +59,15 @@ def demo_video_route():
     items = select_from_manifest(
         str(DATA_DIR / "manifest.csv"), str(DATA_DIR), fruit, "test", n_per_label=3, seed=ts % 100
     )
-    if not items:
-        return jsonify({"ok": False, "error": "Không đủ ảnh trong dataset để tạo video."}), 400
+    if len(items) != 6:
+        counts = {label: sum(item["label"] == label for item in items) for label in ("healthy", "rotten")}
+        return jsonify({
+            "ok": False,
+            "error": (
+                "Dataset test không đủ 3 ảnh hợp lệ cho mỗi nhãn để tạo video "
+                f"(hiện có {counts['healthy']} ảnh tươi, {counts['rotten']} ảnh hỏng)."
+            ),
+        }), 400
 
     make_conveyor_video(items, str(sim_path))
     res = run_pipeline(str(sim_path), str(out_path), fruit=fruit, verbose=False)

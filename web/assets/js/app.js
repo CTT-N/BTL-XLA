@@ -406,16 +406,32 @@ elements.rottenNext.addEventListener("click", () => {
     // Nút tạo & chạy video băng chuyền mẫu tự động
     demoVideoButton?.addEventListener("click", async () => {
         loading?.classList.remove("hidden");
+        let response;
         try {
-            const res = await fetch("/api/demo-video", {
+            response = await fetch("/api/demo-video", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ fruit: fruitSelect?.value || "apple" }),
             });
-            const data = await res.json();
-            showVideoResult(data);
         } catch (err) {
-            alert("Lỗi kết nối khi tạo video mô phỏng.");
+            console.error("Không thể kết nối để tạo video mô phỏng:", err);
+            alert("Không thể kết nối máy chủ. Hãy kiểm tra ứng dụng Flask đang chạy.");
+            loading?.classList.add("hidden");
+            return;
+        }
+
+        if (!response.headers.get("content-type")?.includes("application/json")) {
+            console.error(`Máy chủ trả về phản hồi không phải JSON (HTTP ${response.status}).`);
+            alert(`Máy chủ gặp lỗi khi tạo video mô phỏng (HTTP ${response.status}). Hãy kiểm tra log Flask.`);
+            loading?.classList.add("hidden");
+            return;
+        }
+
+        try {
+            showVideoResult(await response.json());
+        } catch (err) {
+            console.error("Không đọc được phản hồi tạo video mô phỏng:", err);
+            alert("Máy chủ trả về dữ liệu không hợp lệ khi tạo video mô phỏng.");
         } finally {
             loading?.classList.add("hidden");
         }
